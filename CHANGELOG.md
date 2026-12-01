@@ -23,9 +23,13 @@ later version. It is the one artifact a user can never regenerate.
 
 ---
 
-## Unreleased
+## 1.0.3
 
 ### Fixed
+
+- `plugin/skills/compliance/SKILL.md`: the plugin's compliance skill can give a verdict again. It runs
+  `ledger.sh compliance --change <name> --tier <T0-T4> --round <N>`, a command the kit accepts, and a test runs
+  that command line against the kit at the tag the plugin installs (R-039).
 
 - `tools/ledger.sh`: the ledger write lock no longer lets two writers in at once on Ubuntu 26.04
   (the `ubuntu-latest` CI image), whose default `mkdir` is the Rust uutils one: under a race it can
