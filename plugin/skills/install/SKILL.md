@@ -7,8 +7,8 @@ description: Install the gated-change kit into the current git repository as .pi
 
 You are installing the kit into the user's **current git repository**. This plugin contains only
 skills and no kit files: the kit is downloaded from a tagged release of the public repository,
-`https://github.com/akshay-goel-g/gated-change`, with `git clone`, and copied to `.pipeline/` in the
-project, which is what step 1 of the project README describes. The clone is the only network
+`https://github.com/akshay-goel-g/gated-change`, with `git fetch`, and copied to `.pipeline/` in the
+project, which is what step 1 of the project README describes. The download is the only network
 request, and nothing from the user's project is sent anywhere.
 
 Work through these in order and stop at the first failure.
@@ -31,7 +31,7 @@ This skill may be started from a plain request such as "install the pipeline kit
 **do not copy or write anything until the user has said yes to this step.** Tell them plainly what the next
 steps do, then wait:
 
-- Downloads the kit with `git clone` from the tag `v1.0.3` of github.com/akshay-goel-g/gated-change (needs network access) and copies it to `.pipeline/` (about 70 files). It then runs bash scripts from that download, so say which repository and tag it is.
+- Downloads the kit with `git fetch` at the pinned commit `fca0b4a6df423047a130caea2f93ada3690692ab` (release v1.0.3) of github.com/akshay-goel-g/gated-change (needs network access) and copies it to `.pipeline/` (about 70 files). It then runs bash scripts from that download, so say which repository and commit it is.
 - Creates `.pipeline/project/` from the templates and an empty `.pipeline/ledger.jsonl`.
 
 Two later steps change files **outside** `.pipeline/`. Ask separately for each, and only run it on a yes:
@@ -43,7 +43,8 @@ Two later steps change files **outside** `.pipeline/`. Ask separately for each, 
 
 ```bash
 KIT_SRC="$(mktemp -d)"
-git -c core.autocrlf=false clone --quiet --depth 1 --branch "${GATED_CHANGE_REF:-v1.0.3}" "${GATED_CHANGE_REPO:-https://github.com/akshay-goel-g/gated-change}" "$KIT_SRC/kit" || { rm -rf "$KIT_SRC"; echo "could not download the kit" >&2; false; }
+PIN=fca0b4a6df423047a130caea2f93ada3690692ab  # release v1.0.3, full commit hash
+git init --quiet "$KIT_SRC/kit" && git -C "$KIT_SRC/kit" fetch --quiet --depth 1 https://github.com/akshay-goel-g/gated-change "$PIN" && git -C "$KIT_SRC/kit" -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD && [ "$(git -C "$KIT_SRC/kit" rev-parse HEAD)" = "$PIN" ] || { rm -rf "$KIT_SRC"; echo "could not download the pinned kit" >&2; false; }
 mkdir .pipeline
 for d in core tools templates examples; do cp -R "$KIT_SRC/kit/$d" ".pipeline/$d"; done
 for f in README.md VERSION LICENSE NOTICE CHANGELOG.md; do cp "$KIT_SRC/kit/$f" ".pipeline/$f"; done
@@ -53,7 +54,7 @@ mkdir -p .pipeline/project && cp -R .pipeline/templates/project/. .pipeline/proj
 touch .pipeline/ledger.jsonl
 ```
 
-`GATED_CHANGE_REF` and `GATED_CHANGE_REPO` are optional overrides (a mirror, or a newer tag the user names); leave them unset otherwise.
+The download is pinned to one exact commit and checked after fetching; there is no override.
 The `find` line strips carriage returns from the scripts, the gate-agent definitions and `models.conf`, so a download made on a machine whose Git
 converts line endings does not leave bash scripts that fail with `$'\r': command not found`. It changes nothing where they are already LF.
 

@@ -6,7 +6,7 @@ description: Update an installed .pipeline/ kit to the version shipped in this p
 # Update the installed kit
 
 This refreshes `.pipeline/core`, `tools` and `templates` from a tagged release of the public
-repository `https://github.com/akshay-goel-g/gated-change`, downloaded with `git clone` (needs network
+repository `https://github.com/akshay-goel-g/gated-change`, downloaded with `git fetch` (needs network
 access; the plugin itself holds no kit files). It leaves `project/`, `ledger.jsonl`, `security-reports/`,
 `dashboard.html` and `.install-base` untouched.
 
@@ -14,7 +14,8 @@ Never run the real update without the user's yes. Download the release, then pre
 
 ```bash
 KIT_SRC="$(mktemp -d)"
-git -c core.autocrlf=false clone --quiet --depth 1 --branch "${GATED_CHANGE_REF:-v1.0.3}" "${GATED_CHANGE_REPO:-https://github.com/akshay-goel-g/gated-change}" "$KIT_SRC/kit" || { rm -rf "$KIT_SRC"; echo "could not download the kit" >&2; false; }
+PIN=fca0b4a6df423047a130caea2f93ada3690692ab  # release v1.0.3, full commit hash
+git init --quiet "$KIT_SRC/kit" && git -C "$KIT_SRC/kit" fetch --quiet --depth 1 https://github.com/akshay-goel-g/gated-change "$PIN" && git -C "$KIT_SRC/kit" -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD && [ "$(git -C "$KIT_SRC/kit" rev-parse HEAD)" = "$PIN" ] || { rm -rf "$KIT_SRC"; echo "could not download the pinned kit" >&2; false; }
 bash .pipeline/tools/update-kit.sh "$KIT_SRC/kit" --dry-run
 ```
 

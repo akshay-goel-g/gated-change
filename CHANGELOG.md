@@ -23,6 +23,26 @@ later version. It is the one artifact a user can never regenerate.
 
 ---
 
+## 1.0.4
+
+### Fixed
+
+- `plugin/skills/install` and `plugin/skills/update`: the kit download is pinned to one full commit hash
+  (the 1.0.3 kit) and checked after fetching, instead of a movable tag, so what runs is what was reviewed
+  (directory policy: "set-up fetches the publisher's code, not pinned"). The `GATED_CHANGE_REF` and
+  `GATED_CHANGE_REPO` overrides are removed.
+- `plugin/.claude-plugin/plugin.json`: removed the `privacyPolicyUrl` field, which Claude Code does not read.
+
+### Added
+
+Nothing.
+
+### Action required
+
+None. The kit itself is unchanged from 1.0.3; only the plugin changed.
+
+---
+
 ## 1.0.3
 
 ### Fixed
