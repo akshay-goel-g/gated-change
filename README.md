@@ -245,7 +245,7 @@ cd ..
 
 If you cloned the private repository rather than the public one, `.pipeline/private/` (the script that publishes the kit itself) and
 `.pipeline/.public-exclude` are also left; nothing in an installed project reads them, so delete them or keep them. `.pipeline/.gitignore`
-stays and does something: git honours it, so `*.log`, `dist/`, `target/` and `node_modules/` under `.pipeline/` are not tracked.
+stays and does something: git honours it, so `*.lock/`, `*.log`, `dist/`, `target/` and `node_modules/` under `.pipeline/` are not tracked.
 
 <details>
 <summary>Why each of those is removed, and what to keep</summary>

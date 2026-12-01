@@ -329,10 +329,46 @@ refuse_branchy_change() {
 # same instant can still both proceed, and a writer that outlives the stale age -- a suspended process, a slow or
 # network filesystem -- can lose its lock to a waiter and then unlock the waiter's: both are rare and neither can be
 # repaired afterwards). Waiting gives
-# up after LEDGER_LOCK_WAIT seconds (default 150) with the rmdir remedy named.
-ledger_unlock() { rmdir "$LEDGER.lock" 2>/dev/null; return 0; }
+# up after LEDGER_LOCK_WAIT seconds (default 150) with the remedy named; which remedy depends on what is at the lock path
+# (see the paragraph below on treating only a real directory as a lock).
+#
+# Taking the directory is not enough on its own (R-044). `mkdir` is only a lock if it fails for the second caller, and
+# the uutils (Rust) coreutils that ships as the default `mkdir` on Ubuntu 26.04, the ubuntu-latest CI image, can report
+# success for a directory that already exists when two callers race: six parallel `mkdir`s of one path gave two or three
+# winners. So the winner of the directory must also take an exclusive claim inside it, an `owner` file opened with the
+# shell's own noclobber redirection (O_EXCL, no external program), and only the process that created that file holds
+# the lock. A caller that "won" the directory but lost the claim goes back to waiting and never removes anything.
+#
+# The lock directory also carries a `.gitignore` holding `*`, written by the holder right after its claim. The owner
+# file is a real file, so a crashed writer's would otherwise sit in the working tree for `git add -A` to commit (every
+# clone would then start with a held lock); a `*` ignore hides the directory and itself from git in any project, with
+# no rule in the project's own .gitignore. Only the holder writes it, so a caller that lost the claim touches nothing,
+# and unlock and the stale break remove it, in two separate `rm`s: `.gitignore` FIRST, then `owner`, then the `rmdir`. While
+# `owner` exists no racing writer can claim (the noclobber open fails), so a racer's fresh `.gitignore` is never deleted by
+# the departing holder; the only thing visible to git for that instant is the departing holder's own owner file, the same
+# short gap as at the start. (One `rm` of both, owner first, let a racer claim between the two deletions and lose its ignore.)
+#
+# The lock path is only ever treated as a lock when it is a real directory. A symlink at that path (a repository can
+# carry one: `*.lock/` in .gitignore matches directories only) would make the `rm`s below delete `owner` and `.gitignore`
+# in the link's target, so unlock, the stale break and the claim (a `mkdir` that wrongly reports success on a symlink must
+# not let it write `owner` into the target) all leave a symlink alone. The stale break then falls through to the refusal,
+# whose remedy depends on the path: a real directory gets the `rm` of its two files and `rmdir`; a file or a symlink gets
+# only `rm -f` of that path itself, because the directory remedy pasted over a symlink deletes files in its target. The
+# directory remedy re-checks the path when it is pasted (a `git pull` can swap an ignored lock directory for a symlink
+# between the refusal and the paste), so it removes nothing through a link.
+# The `.gitignore` is written with noclobber like the owner file.
+ledger_lock_is_dir() { [ -d "$LEDGER.lock" ] && [ ! -L "$LEDGER.lock" ]; }
+ledger_unlock() {
+  ledger_lock_is_dir || return 0
+  rm -f "$LEDGER.lock/.gitignore" 2>/dev/null; rm -f "$LEDGER.lock/owner" 2>/dev/null; rmdir "$LEDGER.lock" 2>/dev/null; return 0
+}
+ledger_claim() {
+  ( set -o noclobber; printf '%s\n' "$$" > "$LEDGER.lock/owner" ) 2>/dev/null || return 1
+  ( set -o noclobber; printf '*\n' > "$LEDGER.lock/.gitignore" ) 2>/dev/null
+  return 0
+}
 ledger_lock() {
-  local dir start="$SECONDS" wait="${LEDGER_LOCK_WAIT:-150}"
+  local dir lq start="$SECONDS" wait="${LEDGER_LOCK_WAIT:-150}"
   case "$wait" in ''|*[!0-9]*) wait=150;; esac
   [ "${#wait}" -le 6 ] || wait=150
   dir="$(dirname "$LEDGER")"
@@ -341,16 +377,25 @@ ledger_lock() {
     echo "REFUSED: $dir is not writable, so the ledger write lock cannot be taken. Nothing was written." >&2
     exit 3
   fi
-  while ! mkdir "$LEDGER.lock" 2>/dev/null; do
+  while ! { mkdir "$LEDGER.lock" 2>/dev/null && ledger_lock_is_dir && ledger_claim; }; do
     # The wall-clock cap comes FIRST and exceeds the two-minute stale age, so a lock a crashed writer left behind
     # becomes breakable before any waiter gives up. (A stale lock that cannot be removed -- a regular file of that
     # name, a non-empty directory -- must not turn this loop into a hot spin.)
     if [ $((SECONDS - start)) -ge "$wait" ]; then
       echo "REFUSED: could not take the ledger write lock in ${wait}s. If no other ledger.sh is running, a crashed writer left it:" >&2
-      echo "    rmdir '$LEDGER.lock'    (or rm -rf it if that is not a directory). Nothing was written." >&2
+      lq="$(printf '%q' "$LEDGER.lock")"
+      if ledger_lock_is_dir; then
+        echo "    [ -d $lq ] && [ ! -L $lq ] && rm -f -- $lq/.gitignore $lq/owner && rmdir -- $lq" >&2
+      else
+        echo "    $lq is a file or a symlink, not a directory. Remove only that path, nothing inside it: rm -f -- $lq" >&2
+      fi
+      echo "    Nothing was written." >&2
       exit 3
     fi
-    if [ -n "$(find "$LEDGER.lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$LEDGER.lock" 2>/dev/null; then continue; fi
+    if ledger_lock_is_dir && [ -n "$(find "$LEDGER.lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+      rm -f "$LEDGER.lock/.gitignore" 2>/dev/null; rm -f "$LEDGER.lock/owner" 2>/dev/null
+      if rmdir "$LEDGER.lock" 2>/dev/null; then continue; fi
+    fi
     sleep 0.1 2>/dev/null || sleep 1
   done
   trap ledger_unlock EXIT

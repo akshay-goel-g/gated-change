@@ -250,6 +250,8 @@ coverage_kit_prefix() {
 # The data directory's path inside the repo ("pdata/") when PIPELINE_DATA points at one, else nothing. Its ledger,
 # dashboard and reports are produced by the pipeline itself, so they are not the project's work either; its project/
 # directory still is, and so is anything else there (coverage_scan excludes only ledger.jsonl, dashboard.html and security-reports/).
+# reconcile.sh also skips a crashed writer's UNTRACKED <ledger>.lock/owner; coverage_scan reads commits only, so a lock
+# owner file it sees was committed, and a committed file is a change like any other.
 coverage_data_prefix() {
   [ -n "${PIPELINE_DATA:-}" ] || return 0
   [ "${INCLUDE_KIT:-}" = 1 ] && return 0

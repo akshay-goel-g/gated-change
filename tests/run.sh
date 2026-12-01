@@ -410,6 +410,99 @@ test_reconcile_counts_untracked_files() {
   assert_contains "src/auth/token.js"
 }
 
+# R-044: the ledger lock directory holds an `owner` file, so a crashed writer leaves a visible untracked file (the old empty
+# directory was invisible to git). Directly in the data directory (or the repository root, when the kit is the repository) it is the pipeline's scratch, not a
+# change: not counted, not tiered, and reconcile says so. Anywhere else, or once tracked, it is an ordinary path.
+_lock_recon() { # run reconcile from $REPO against HEAD with extra environment words ($@): LAST_OUT, LAST_EXIT
+  local base; base="$(git -C "$REPO" rev-parse HEAD)"
+  LAST_OUT="$(cd "$REPO" && env "$@" BASE="$base" bash .pipeline/tools/reconcile.sh T0 --allow-empty 2>&1)"; LAST_EXIT=$?
+}
+
+test_reconcile_ignores_a_crashed_writers_lock_owner_file_in_the_data_directory_and_says_so() {
+  _data_repo
+  mkdir -p "$REPO/pdata/ledger.jsonl.lock" "$REPO/pdata/custom.jsonl.lock"
+  printf '99999\n' > "$REPO/pdata/ledger.jsonl.lock/owner"
+  printf '99999\n' > "$REPO/pdata/custom.jsonl.lock/owner"      # a ledger with another name (--ledger / LEDGER)
+  _lock_recon PIPELINE_DATA="$REPO/pdata"
+  assert_exit 0
+  assert_contains "No changes against"
+  assert_contains "2 untracked ledger lock owner file(s) excluded"
+}
+
+test_reconcile_ignores_a_crashed_writers_lock_owner_file_in_the_root_when_the_kit_is_the_repository() {
+  newrepo                                         # for TMPROOT and the helpers; the repository under test is built below
+  local r; r="$(mktemp -d "$TMPROOT/kitrepo.XXXXXX")"
+  cp -r "$KIT/tools" "$KIT/core" "$KIT/templates" "$KIT/project" "$r/"
+  git -C "$r" init -q >/dev/null 2>&1
+  git -C "$r" add -A >/dev/null 2>&1; git -C "$r" -c user.name=t -c user.email=t@t commit -qm kit >/dev/null 2>&1
+  mkdir -p "$r/ledger.jsonl.lock"; printf '99999\n' > "$r/ledger.jsonl.lock/owner"
+  LAST_OUT="$(cd "$r" && BASE="$(git rev-parse HEAD)" bash tools/reconcile.sh T0 --allow-empty 2>&1)"; LAST_EXIT=$?
+  assert_exit 0
+  assert_contains "No changes against"
+  assert_contains "1 untracked ledger lock owner file(s) excluded"
+}
+
+test_reconcile_keeps_a_lock_named_directory_in_the_root_of_an_installed_project() {
+  newrepo                                         # the kit is installed in .pipeline/, so a root file is the project's own
+  mkdir -p "$REPO/foo.lock"; printf 'x\n' > "$REPO/foo.lock/owner"
+  _lock_recon X=1
+  assert_contains "1 file(s) vs"
+  assert_not_contains "untracked ledger lock owner"
+}
+
+test_reconcile_keeps_a_lock_named_directory_in_the_root_when_the_kit_is_outside_the_repository() {
+  newrepo
+  _separate_kit                                   # the kit as its own checkout elsewhere: KIT_PREFIX is empty here too
+  mkdir -p "$REPO/app.lock"; printf 'x\n' > "$REPO/app.lock/owner"
+  LAST_OUT="$(cd "$REPO" && BASE="$(git rev-parse HEAD)" bash "$SEPKIT/tools/reconcile.sh" T0 --allow-empty 2>&1)"; LAST_EXIT=$?
+  assert_contains "1 file(s) vs"
+  assert_not_contains "untracked ledger lock owner"
+}
+
+test_reconcile_still_tiers_project_files_under_a_lock_named_directory() {
+  newrepo
+  mkdir -p "$REPO/src/auth/ledger.jsonl.lock"; printf 'x\n' > "$REPO/src/auth/ledger.jsonl.lock/owner"
+  run rec T1
+  assert_exit 1 "a project file is not a lock owner file just because its directory is named like a lock"
+  assert_contains "src/auth/ledger.jsonl.lock/owner"
+}
+
+test_reconcile_lists_a_lock_owner_file_that_was_committed_or_when_the_kit_is_included() {
+  _data_repo
+  mkdir -p "$REPO/pdata/ledger.jsonl.lock"; printf '99999\n' > "$REPO/pdata/ledger.jsonl.lock/owner"
+  _lock_recon PIPELINE_DATA="$REPO/pdata" INCLUDE_KIT=1
+  assert_contains "1 file(s) vs"
+  assert_not_contains "untracked ledger lock owner"
+  git -C "$REPO" add -A >/dev/null 2>&1; git -C "$REPO" commit -qm "a lock owner file committed by mistake" >/dev/null 2>&1
+  LAST_OUT="$(cd "$REPO" && PIPELINE_DATA="$REPO/pdata" BASE="$(git -C "$REPO" rev-parse HEAD~1)" bash .pipeline/tools/reconcile.sh T0 --allow-empty 2>&1)"; LAST_EXIT=$?
+  assert_contains "1 file(s) vs"
+  assert_not_contains "untracked ledger lock owner"
+}
+
+# git C-quotes a path holding a tab, a quote or a backslash; the tracked list must be unquoted like the changed list, or a
+# tracked lock owner file with such a name would be taken for an untracked one and dropped.
+test_reconcile_keeps_a_tracked_lock_owner_file_whose_name_git_quotes() {
+  newrepo
+  local d base; d="$REPO/we"$'\t'"ird.lock"
+  mkdir "$d" 2>/dev/null || { _skip "this filesystem cannot hold a tab in a file name"; return; }
+  printf '99999\n' > "$d/owner"
+  git -C "$REPO" add -A >/dev/null 2>&1; git -C "$REPO" commit -qm "a lock owner file with a tab in its directory name" >/dev/null 2>&1
+  base="$(git -C "$REPO" rev-parse HEAD~1)"
+  LAST_OUT="$(cd "$REPO" && BASE="$base" bash .pipeline/tools/reconcile.sh T0 --allow-empty 2>&1)"; LAST_EXIT=$?
+  assert_contains "1 file(s) vs"
+  assert_not_contains "untracked ledger lock owner"
+}
+
+test_reconcile_lists_a_staged_but_uncommitted_lock_owner_file() {
+  _data_repo
+  mkdir -p "$REPO/pdata/ledger.jsonl.lock"; printf '99999\n' > "$REPO/pdata/ledger.jsonl.lock/owner"
+  git -C "$REPO" add -f pdata/ledger.jsonl.lock/owner >/dev/null 2>&1       # staged, not committed: tracked in the index
+  _lock_recon PIPELINE_DATA="$REPO/pdata"
+  assert_exit 0
+  assert_contains "1 file(s) vs"
+  assert_not_contains "untracked ledger lock owner"
+}
+
 test_reconcile_counts_uncommitted_edits() {
   newrepo
   printf 'const k = 2\n' > "$REPO/src/auth/existing.js"    # tracked, edited, not staged
@@ -8972,11 +9065,69 @@ test_c3_a_stale_lock_from_a_crashed_writer_is_broken() {
   newrepo
   c3_route 1
   mkdir "$(ledger_path).lock"
+  printf '%s\n' 99999 > "$(ledger_path).lock/owner"   # a crashed writer that had claimed the lock (R-044)
   touch -d '10 minutes ago' "$(ledger_path).lock" 2>/dev/null || touch -t 200001010000 "$(ledger_path).lock"
   c3_route 2
   run led verify
   assert_exit 0
   assert_contains "2 chained (2 linked"
+  [ ! -e "$(ledger_path).lock" ] && _ok || _fail "the broken stale lock (owner file included) was left behind"
+}
+
+# R-044 round 4: the lock directory holds a real file (owner), so a crashed writer's would sit in the working tree for
+# `git add -A` to commit, and every clone would then start with a held lock. The holder writes a `.gitignore` of `*` beside
+# the owner file, so git sees nothing there in ANY project. A writer is held inside the lock (a hash stub that sleeps) and
+# killed, which is the crash; the directory is left behind exactly as a crash leaves it.
+test_c3_a_held_or_crashed_writers_lock_is_invisible_to_git() {
+  newrepo
+  c3_route 1
+  git -C "$REPO" add -A >/dev/null 2>&1; git -C "$REPO" commit -qm "ledger" >/dev/null 2>&1
+  local lock stub name pid i seen; lock="$(ledger_path).lock"
+  if command -v sha256sum >/dev/null 2>&1; then name=sha256sum; else name=shasum; fi
+  stub="$(mktemp -d "$TMPROOT/hash-stub.XXXXXX")"
+  printf '#!/usr/bin/env bash\necho $$ > "%s/pid"\nexec sleep 30\n' "$stub" > "$stub/$name"; chmod +x "$stub/$name"
+  ( cd "$REPO" && PATH="$stub:$PATH" LED_NO_EVIDENCE=1 exec bash .pipeline/tools/ledger.sh --ledger "$(ledger_path)" route --change c3 --predicted T2 --actual T2 --reason held >/dev/null 2>&1 ) &
+  pid=$!
+  for i in $(seq 1 100); do [ -f "$lock/owner" ] && [ -f "$lock/.gitignore" ] && break; sleep 0.1 2>/dev/null || sleep 1; done
+  [ -f "$lock/owner" ] && [ -f "$lock/.gitignore" ] && _ok || _fail "the held lock has no owner file and .gitignore (did the writer reach the lock?)"
+  seen="$(git -C "$REPO" status --porcelain --untracked-files=all 2>&1)"
+  LAST_OUT="$seen"; assert_not_contains "lock"
+  git -C "$REPO" add -A >/dev/null 2>&1
+  seen="$(git -C "$REPO" diff --cached --name-only 2>&1)"
+  LAST_OUT="$seen"; assert_not_contains "lock"
+  kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  [ -f "$stub/pid" ] && kill -9 "$(cat "$stub/pid")" 2>/dev/null     # the stub that held the writer inside the lock: nothing is left running
+  [ -f "$lock/owner" ] && _ok || _fail "the killed writer did not leave its lock (the crash was not reproduced)"
+  seen="$(git -C "$REPO" status --porcelain --untracked-files=all 2>&1)"
+  LAST_OUT="$seen"; assert_not_contains "lock"
+  rm -rf "$lock" "$stub"
+}
+
+# Unlock and the stale break remove the lock's `.gitignore` BEFORE its `owner`, in separate `rm`s (see the comment above
+# ledger_unlock): while `owner` exists no racing writer can claim, so a racer's fresh `.gitignore` is never deleted by the
+# departing holder. A stub `rm` on the PATH logs each call; the log must show the ignore file removed in an earlier call.
+test_c3_unlock_and_the_stale_break_remove_the_gitignore_before_the_owner_file() {
+  local mode lock stub log real gi ow both
+  for mode in unlock stale; do
+    newrepo
+    c3_route 1
+    lock="$(ledger_path).lock"
+    stub="$(mktemp -d "$TMPROOT/rm-stub.XXXXXX")"; log="$stub/rm.log"; real="$(command -v rm)"
+    printf '#!/usr/bin/env bash\nprintf "%%s\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$log" "$real" > "$stub/rm"; chmod +x "$stub/rm"
+    if [ "$mode" = stale ]; then
+      mkdir "$lock"; printf '99999\n' > "$lock/owner"; printf '*\n' > "$lock/.gitignore"
+      touch -d '10 minutes ago' "$lock" 2>/dev/null || touch -t 200001010000 "$lock"
+    fi
+    ( cd "$REPO" && PATH="$stub:$PATH" LED_NO_EVIDENCE=1 bash .pipeline/tools/ledger.sh --ledger "$(ledger_path)" route --change c3 --predicted T2 --actual T2 --reason "rm order $mode" >/dev/null 2>&1 )
+    gi="$(grep -n '\.lock/\.gitignore' "$log" 2>/dev/null | head -1 | cut -d: -f1)"
+    ow="$(grep -n '\.lock/owner' "$log" 2>/dev/null | head -1 | cut -d: -f1)"
+    both="$(grep -c '\.lock/owner.*\.lock/\.gitignore\|\.lock/\.gitignore.*\.lock/owner' "$log" 2>/dev/null)"
+    [ -n "$gi" ] && [ -n "$ow" ] && _ok || _fail "$mode: the rm stub did not see both files removed (gi='$gi' owner='$ow')"
+    [ "${both:-0}" = 0 ] && _ok || _fail "$mode: one rm removed both files, so a racer can claim between them"
+    [ -n "$gi" ] && [ -n "$ow" ] && [ "$gi" -lt "$ow" ] && _ok || _fail "$mode: the .gitignore was not removed before the owner file (gi=$gi owner=$ow)"
+    [ ! -e "$lock" ] && _ok || _fail "$mode: the lock directory was left behind"
+    rm -rf "$stub"
+  done
 }
 
 test_c3_three_branches_forked_from_one_record_concatenate_cleanly() {
@@ -9024,9 +9175,108 @@ test_c3_a_stale_lock_that_cannot_be_removed_ends_in_a_refusal_not_a_hang() {
   touch -d '10 minutes ago' "$lock" 2>/dev/null || touch -t 200001010000 "$lock"
   run env LEDGER_LOCK_WAIT=3 bash -c "cd '$REPO' && LED_NO_EVIDENCE=1 bash .pipeline/tools/ledger.sh --ledger '$(ledger_path)' route --change c3 --predicted T2 --actual T2 --reason blocked"
   assert_exit 3
-  assert_contains "rmdir"
+  assert_contains "rm -f -- "
+  assert_contains "is a file or a symlink"
+  assert_not_contains "/owner" "a plain file at the lock path gets only the rm of that path, not the directory remedy"
+  assert_not_contains "rmdir"
+  assert_not_contains "rm -rf"
   assert_contains "Nothing was written"
   rm -f "$lock"
+}
+
+# The directory remedy is printed only for a real directory the stale break could not remove (a non-empty one).
+test_c3_a_stale_lock_directory_that_cannot_be_removed_gets_the_directory_remedy() {
+  newrepo
+  c3_route 1
+  local lock; lock="$(ledger_path).lock"
+  mkdir -p "$lock/inner"                        # rmdir cannot remove a non-empty directory
+  touch -d '10 minutes ago' "$lock" 2>/dev/null || touch -t 200001010000 "$lock"
+  run env LEDGER_LOCK_WAIT=3 bash -c "cd '$REPO' && LED_NO_EVIDENCE=1 bash .pipeline/tools/ledger.sh --ledger '$(ledger_path)' route --change c3 --predicted T2 --actual T2 --reason blocked"
+  assert_exit 3
+  assert_contains "rm -f -- "
+  assert_contains "/.gitignore "
+  assert_contains "/owner &&"
+  assert_contains "rmdir -- "
+  assert_not_contains "is a file or a symlink"
+  assert_not_contains "rm -rf"
+  # The printed remedy must be safe to paste after the path changed under the user: here the directory has become a
+  # symlink to a directory holding files (a `git pull` of a commit that adds a symlink does this to an ignored lock dir).
+  local line victim; line="$(printf '%s\n' "$LAST_OUT" | grep -F '[ -d ' | sed 's/^ *//')"
+  [ -n "$line" ] && _ok || _fail "the refusal printed no self-guarding directory remedy"
+  rm -rf "$lock"; victim="$(mktemp -d "$TMPROOT/victim.XXXXXX")"
+  printf 'keep\n' > "$victim/owner"; printf 'keep\n' > "$victim/.gitignore"
+  if ln -s "$victim" "$lock" 2>/dev/null && [ -L "$lock" ]; then
+    bash -c "$line" >/dev/null 2>&1
+    [ -f "$victim/owner" ] && [ -f "$victim/.gitignore" ] && _ok || _fail "the pasted directory remedy deleted files through a symlink"
+    rm -f "$lock"
+  else
+    _skip "this filesystem cannot make a symlink"
+  fi
+  rm -rf "$lock" "$victim"
+}
+
+# R-044 round 12 (G7): a symlink at the lock path, older than the stale age, must not be "broken" by deleting the files
+# in the directory it points to. The stale break, the claim and the unlock all stop at a symlink; the writer ends in the
+# refusal, which tells the owner to remove the link itself.
+test_c3_a_symlinked_lock_path_is_never_followed_by_the_stale_break() {
+  newrepo
+  c3_route 1
+  local lock victim; lock="$(ledger_path).lock"; victim="$(mktemp -d "$TMPROOT/victim.XXXXXX")"
+  printf 'keep\n' > "$victim/owner"; printf 'keep\n' > "$victim/.gitignore"
+  ln -s "$victim" "$lock" 2>/dev/null
+  [ -L "$lock" ] || { _skip "this filesystem cannot make a symlink"; rm -rf "$victim"; return; }
+  touch -h -d '10 minutes ago' "$lock" 2>/dev/null || touch -h -t 200001010000 "$lock" 2>/dev/null
+  if [ -z "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then   # not stale: the test would prove nothing
+    _skip "cannot set a symlink's modification time here"; rm -f "$lock"; rm -rf "$victim"; return
+  fi
+  run env LEDGER_LOCK_WAIT=3 bash -c "cd '$REPO' && LED_NO_EVIDENCE=1 bash .pipeline/tools/ledger.sh --ledger '$(ledger_path)' route --change c3 --predicted T2 --actual T2 --reason blocked"
+  assert_exit 3 "a symlink at the lock path is refused, not broken"
+  assert_contains "a file or a symlink"
+  assert_not_contains "/owner" "the refusal for a symlink must not print the remedy that deletes files inside it"
+  assert_contains "Nothing was written"
+  [ -f "$victim/owner" ] && [ -f "$victim/.gitignore" ] && _ok || _fail "the stale break deleted files in the symlink's target"
+  [ -L "$lock" ] && _ok || _fail "the symlink itself was removed"
+  rm -f "$lock"; rm -rf "$victim"
+}
+
+# R-044: the ledger write lock was a bare `mkdir`, which is a lock only if the second caller fails. The uutils (Rust)
+# coreutils that is the default `mkdir` on Ubuntu 26.04 (the ubuntu-latest CI image) can report success for a directory
+# that already exists when callers race, so two writers both "held" the lock and chained to the same predecessor (the
+# intermittent "record N links to record N-2" failure of test_c3_parallel_writers_chain_correctly). This puts a `mkdir`
+# that always succeeds in front of the ledger and holds the lock as another writer would: the writer must still refuse
+# (it cannot claim the lock) and must write nothing, and must not remove the other writer's owner file.
+test_c3_a_mkdir_that_wrongly_succeeds_on_a_held_lock_does_not_let_a_second_writer_in() {
+  newrepo
+  c3_route 1
+  local lock stub before; lock="$(ledger_path).lock"
+  mkdir "$lock"; printf '%s' 99999 > "$lock/owner"
+  stub="$(mktemp -d "$TMPROOT/mkdir-stub.XXXXXX")"
+  { echo '#!/usr/bin/env bash'; echo '"$REALMKDIR" "$@" 2>/dev/null'; echo 'exit 0'; } > "$stub/mkdir"
+  chmod +x "$stub/mkdir"
+  before="$(wc -l < "$(ledger_path)")"
+  run env REALMKDIR="$(command -v mkdir)" PATH="$stub:$PATH" LEDGER_LOCK_WAIT=2 bash -c "cd '$REPO' && LED_NO_EVIDENCE=1 bash .pipeline/tools/ledger.sh --ledger '$(ledger_path)' route --change c3 --predicted T2 --actual T2 --reason intruder"
+  assert_exit 3 "a writer that only 'won' the directory, with another writer's owner file inside, must not write"
+  assert_contains "Nothing was written"
+  [ "$(wc -l < "$(ledger_path)")" = "$before" ] && _ok || _fail "a record was written while another writer held the lock"
+  [ "$(cat "$lock/owner" 2>/dev/null)" = "99999" ] && _ok || _fail "the other writer's owner file was removed or replaced"
+  rm -f "$lock/owner"; rmdir "$lock" 2>/dev/null
+}
+
+# R-044 round 14: the claim loop itself must stop at a symlink. A `mkdir` that wrongly reports success on a symlink to an
+# EMPTY directory (so the noclobber claim would succeed) must not get `owner` or `.gitignore` written into the target.
+test_c3_a_mkdir_that_wrongly_succeeds_on_a_symlinked_lock_path_writes_nothing_into_the_target() {
+  newrepo
+  c3_route 1
+  local lock victim stub; lock="$(ledger_path).lock"; victim="$(mktemp -d "$TMPROOT/victim.XXXXXX")"
+  ln -s "$victim" "$lock" 2>/dev/null
+  [ -L "$lock" ] || { _skip "this filesystem cannot make a symlink"; rm -rf "$victim"; return; }
+  stub="$(mktemp -d "$TMPROOT/mkdir-stub.XXXXXX")"
+  { echo '#!/usr/bin/env bash'; echo '"$REALMKDIR" "$@" 2>/dev/null'; echo 'exit 0'; } > "$stub/mkdir"
+  chmod +x "$stub/mkdir"
+  run env REALMKDIR="$(command -v mkdir)" PATH="$stub:$PATH" LEDGER_LOCK_WAIT=2 bash -c "cd '$REPO' && LED_NO_EVIDENCE=1 bash .pipeline/tools/ledger.sh --ledger '$(ledger_path)' route --change c3 --predicted T2 --actual T2 --reason intruder"
+  assert_exit 3 "a symlinked lock path is refused even when mkdir claims success"
+  [ -z "$(ls -A "$victim")" ] && _ok || _fail "the claim wrote into the symlink's target: $(ls -A "$victim" | tr '\n' ' ')"
+  rm -f "$lock"; rm -rf "$victim"
 }
 
 test_c3_truncating_to_zero_bytes_cannot_slip_past_a_pin_or_an_anchor() {

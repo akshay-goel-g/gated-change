@@ -73,8 +73,10 @@ failure is *your* outage.
 | A JSON-capable reader (`python`) | `tests/run.sh`'s JSONL validation | Those assertions skip loudly rather than weaken silently | platform |
 
 **The `bash`/coreutils row is a live risk, not a formality.** `surfaces.conf` declares
-"Linux/macOS bash" a TARGET, there is no CI, and every suite run to date has been Git Bash on
-Windows — so GNU-vs-BSD divergence in the `awk`/`sed` this kit is built from is unverified.
+"Linux/macOS bash" a TARGET, and public CI runs all three platforms, but most suite runs have been Git Bash on
+Windows — so GNU-vs-BSD divergence in the `awk`/`sed` this kit is built from is only partly verified. Coreutils are
+not interchangeable even on Linux: uutils `mkdir` on Ubuntu 26.04 can succeed twice on one path, so a bare `mkdir`
+is not a reliable lock (R-044; `ledger.sh` also claims an `owner` file).
 Recorded in `project/risks.md`.
 
 Package inventories belong to your dependency tooling, not here. This table is for the
@@ -90,6 +92,7 @@ building that unconditionally is work most projects do not need.
 |---|---|---|---|
 | Gate / route / escape / assumption records (a route record also carries `base`, the commit the change started from — written by `reconcile.sh`, read by `compliance` — and, on a deliberate restart or a repeat firing of a declared action, `"restart":true`, written by `route` and read by `compliance` and the dashboard; the plugin's compliance skill also reads a route's `change`, `round` and `actual` and its JSON escaping straight from the file, and no test pins that prose to the format) — `tokens` (the aggregate cost) and, since `ledger-token-split`, the optional paired `tokens_in`/`tokens_out` split | `ledger.jsonl` in the kit directory (`.pipeline/` when installed there) or in `$PIPELINE_DATA`, append-only JSONL, written only by `tools/ledger.sh` | Only when `dashboard.sh` bakes the lines into a `dashboard.html` someone then publishes | no |
 | Where the project's own files live when `PIPELINE_DATA` is set: `project/`, `ledger.jsonl`, `dashboard.html`, `security-reports/` (supersedes the default locations in the rows around it) | `$PIPELINE_DATA`, an absolute directory inside the repository; baked into the installed pre-push hook and the Claude Code hook commands | No | No |
+| The ledger write lock: the directory `<ledger>.lock/` holding two files: `owner` (the writer's PID, created exclusively, R-044) and `.gitignore` (`*`). Held only while `ledger.sh` writes a row; a crash leaves it behind, and it is broken after two minutes. A `.gitignore` of `*` beside the owner file hides the directory from git in any project. `tools/reconcile.sh` knows its shape (`<name>.lock/owner`, directly in the data directory, or in the repository root when the kit is the repository, any ledger file name) and skips it while untracked; the repo `.gitignore` ignores `*.lock/` | `<ledger>.lock/` beside the ledger | no | no |
 | The install cutoff: the commit the kit was added at, so pre-install history is not counted as unrouted (E10) | `<kit>/.install-base`, one sha, written by `status.sh`/`dashboard.sh` (via `coverage.sh`) the first time they run in an install that is not yet committed. `update-kit.sh` leaves it alone. Reading a status therefore leaves a new untracked file; it is meant to be committed with the kit. After the kit is committed it is still read, but only when it names a strict ancestor of the install commit's parent (work committed between the first status run and the kit commit), so it can only make the count larger, never hide a commit; before the kit is committed it is the cutoff when it names an ancestor of HEAD, the merge-base with HEAD when it names a commit that is not an ancestor, and otherwise (empty, garbage, a sha this clone lacks, a directory, a link -- which is neither read nor written) it gives no cutoff and the whole history is counted. It is written only when the file is absent and is never rewritten or written through a symlink; `status.sh` says when a pin gives no cutoff (delete the file to pin again) | no | no |
 
 ---

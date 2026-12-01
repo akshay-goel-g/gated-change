@@ -433,14 +433,18 @@ CHANGED=$(printf '%s\n%s\n%s\n%s\n' "$COMMITTED" "$STAGED" "$UNSTAGED" "$UNTRACK
 # form on Windows.
 #
 # An empty prefix means the kit IS the repository — this repo dogfooding itself
-# — and then nothing is excluded, because every file genuinely is the product.
-# INCLUDE_KIT=1 forces that same behaviour from an installed copy.
+# — and then the kit exclusion drops nothing, because every file genuinely is the product. Two other drops still apply
+# further down: the data directory's ledger, dashboard and reports (only when PIPELINE_DATA is set), and an untracked
+# ledger lock owner file in the repository root or the data directory (see _lock_owner_is_scratch).
+# INCLUDE_KIT=1 forces the kit exclusion to drop nothing from an installed copy too, and turns both of those drops off.
 KIT_PREFIX=""
+KIT_IS_REPO=0                                   # 1 when the kit is the repository itself (the kit's own checkout)
 if [ "${INCLUDE_KIT:-0}" != "1" ]; then
   _repo_root="$(_data_root_git rev-parse --show-toplevel 2>/dev/null)"
   _kit_root="$(_data_root_git -C "$KIT" rev-parse --show-toplevel 2>/dev/null)"
   if [ -n "$_kit_root" ] && [ "$_kit_root" -ef "$_repo_root" ]; then
     KIT_PREFIX="$(_data_root_git -C "$KIT" rev-parse --show-prefix 2>/dev/null)"
+    [ -z "$KIT_PREFIX" ] && KIT_IS_REPO=1
   fi
 fi
 
@@ -468,7 +472,8 @@ fi
 
 # The data directory (PIPELINE_DATA) is excluded the same way: its ledger, dashboard and reports are written by the
 # pipeline, and a commit of them used to be tiered as project work (a `ledger` row in the shipped example made it T4).
-# Only those three are excluded (ledger.jsonl, dashboard.html, security-reports/): anything else under the prefix --
+# Only those three are excluded (ledger.jsonl, dashboard.html, security-reports/; plus a crashed writer's lock owner
+# file, below): anything else under the prefix --
 # project/, or code in a data directory that is not dedicated -- is the project's own and is tiered like the rest.
 #
 # Only when the data directory is in THIS repository, like the kit exclusion above: with PIPELINE_DATA_EXTERNAL=1 it
@@ -480,6 +485,50 @@ if [ -n "$_dp" ] && [ "${INCLUDE_KIT:-0}" != "1" ]; then
   _dropped=$((_before - _after))
   [ "$_dropped" -gt 0 ] && \
     echo "Note: $_dropped file(s) under ${_dp} excluded — the pipeline's data directory (PIPELINE_DATA), not the project. INCLUDE_KIT=1 to include." >&2
+fi
+
+# A crashed ledger writer leaves `<ledger>.lock/owner` behind (R-044: the lock directory used to be empty, which git never
+# listed, so the file is new). It is the pipeline's own scratch, not work, but only in the places a ledger lives: directly in
+# the data directory, or directly in the repository root when the kit IS the repository (an installed kit keeps its ledger
+# under <kit>/, which the kit exclusion above already dropped; a kit outside the repository keeps it elsewhere; in both a
+# root file is the project's own), for any ledger file name (--ledger, LEDGER). It is dropped only while UNTRACKED: a lock
+# file someone committed or staged is a real change and stays listed. (Defence in depth: the lock's own `.gitignore` already
+# hides its files from `git ls-files --others --exclude-standard`; this covers the instant between the claim and that file,
+# and a lock whose ignore is missing.)
+_nl='
+'
+# _lock_owner_is_scratch <path>: 0 when <path> is such an untracked file. Reads _dp, KIT_IS_REPO and _tracked_changes.
+_lock_owner_is_scratch() {
+  local f=$1 rest="" nm
+  if [ -n "$_dp" ]; then case $f in "$_dp"*) rest=${f#"$_dp"};; esac; fi
+  if [ -z "$rest" ] && [ "$KIT_IS_REPO" = 1 ]; then rest=$f; fi
+  [ -n "$rest" ] || return 1
+  nm=${rest%/owner}
+  case $nm in */*) return 1;; ?*.lock) ;; *) return 1;; esac      # only <name>.lock/owner, nothing deeper
+  [ "$nm/owner" = "$rest" ] || return 1
+  case "$_tracked_changes" in *"$_nl$f$_nl"*) return 1;; esac     # tracked or staged: a real change, keep
+  return 0
+}
+if [ "${INCLUDE_KIT:-0}" != "1" ]; then
+  # Nearly every diff has no `.lock/owner` line, and then nothing below runs. What does is one pass over the candidates
+  # and one awk over the list (an append-per-file shell loop over a 20,000-file diff took minutes).
+  _cand=$(printf '%s\n' "$CHANGED" | grep -E '\.lock/owner$' || true)
+  if [ -n "$_cand" ]; then
+    # Same unquoting as CHANGED (line ~418): git C-quotes a path holding a tab, a quote or a backslash.
+    _tracked_changes="$_nl$(printf '%s\n%s\n%s\n' "$COMMITTED" "$STAGED" "$UNSTAGED" | sed '/^$/d; s/^"\(.*\)"$/\1/')$_nl"
+    _drop=""
+    while IFS= read -r _f; do
+      [ -n "$_f" ] || continue
+      if _lock_owner_is_scratch "$_f"; then _drop="$_drop$_f$_nl"; fi
+    done <<EOF2
+$_cand
+EOF2
+    if [ -n "$_drop" ]; then
+      CHANGED=$(printf '%s\n' "$CHANGED" | DROP="$_drop" awk 'BEGIN { n = split(ENVIRON["DROP"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") d[a[i]] = 1 } !($0 in d)')
+      _dropped=$(printf '%s' "$_drop" | sed '/^$/d' | wc -l | tr -d ' ')
+      echo "Note: $_dropped untracked ledger lock owner file(s) excluded — a crashed writer's leftover, not the project. INCLUDE_KIT=1 to include." >&2
+    fi
+  fi
 fi
 
 # Routing your project against the KIT's own surfaces fails open, which is why

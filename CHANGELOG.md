@@ -23,6 +23,35 @@ later version. It is the one artifact a user can never regenerate.
 
 ---
 
+## Unreleased
+
+### Fixed
+
+- `tools/ledger.sh`: the ledger write lock no longer lets two writers in at once on Ubuntu 26.04
+  (the `ubuntu-latest` CI image), whose default `mkdir` is the Rust uutils one: under a race it can
+  report success for a directory that already exists, so two parallel writers both held the lock and
+  chained to the same predecessor (an intermittent "record N links to record N-2" from `verify`; R-044).
+  The writer that wins the lock directory must now also create `<ledger>.lock/owner` exclusively, and only
+  that writer holds the lock. It also writes `<ledger>.lock/.gitignore` (`*`), so git never sees the lock
+  directory: a crashed writer's leftover cannot be committed by `git add -A` in any project. Unlock and
+  stale-lock breaking remove both files first. If a lock cannot be taken, the refusal names the remedy,
+  including the case of a regular file or a symlink at the lock path. A symlink at the lock path is never
+  followed: stale-lock breaking, unlock and the claim leave the files in its target alone.
+- `tools/reconcile.sh`: a crashed writer's untracked `<ledger>.lock/owner`, directly in the data directory
+  (or the repository root, when the kit is the repository), is not counted as a changed file (and reconcile says so); a tracked or staged one
+  still is, including one whose path git quotes. The repository's own `.gitignore` also ignores `*.lock/`.
+
+### Added
+
+Nothing.
+
+### Action required
+
+None. Kit copies older than this fix still take the lock with a bare `mkdir`; do not write one ledger
+from an old and a new copy at once.
+
+---
+
 ## 1.0.2
 
 ### Fixed
