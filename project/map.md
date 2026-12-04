@@ -69,7 +69,7 @@ failure is *your* outage.
 | `python3`/`python` | **`tools/install-claude-hook.sh` only**, to merge `.claude/settings.json` safely | That installer refuses and prints the entry to paste by hand (exit 2). Nothing else degrades | platform |
 | `node` | `tests/dashboard-logic.test.js` only | Those JS tests skip loudly; the shell suite is unaffected | platform |
 | `cygpath` | `tests/run.sh` only — the two assertions that need a literal `D:\`/`D:/` path to prove `_relpath` and the coverage guard handle a Windows drive letter | Both `_skip` loudly. But it exists only on Git Bash/Cygwin, so on the Linux and macOS runners `surfaces.conf` declares a TARGET those two assertions never execute — the drive-letter branches are covered on exactly one platform and asserted by nothing on the others. See `risks.md` R-004 | platform |
-| `tar` | `tests/run.sh` only — `test_the_compliance_skill_command_is_one_ledger_sh_accepts` unpacks the kit at the plugin's pinned tag with `git archive \| tar -x` | If it fails the test now FAILS (it checks the extracted `ledger.sh` exists) rather than passing; it is present on all three declared platforms | platform |
+| `tar` | `tests/run.sh` only — `test_the_compliance_skill_command_is_one_ledger_sh_accepts` unpacks the kit at the commit the install skill pins with `git archive \| tar -x` | If it fails the test now FAILS (it checks the extracted `ledger.sh` exists) rather than passing; it is present on all three declared platforms | platform |
 | A JSON-capable reader (`python`) | `tests/run.sh`'s JSONL validation | Those assertions skip loudly rather than weaken silently | platform |
 
 **The `bash`/coreutils row is a live risk, not a formality.** `surfaces.conf` declares

@@ -5,7 +5,7 @@ except on your own machine.
 
 - **No network requests from the kit.** None of the scripts, hooks or templates in the kit contact a
   server. The one exception is the Claude Code plugin's install and update skills, which run one
-  `git clone` of this project's public GitHub repository to fetch the kit; nothing from your project is sent. There is no telemetry, no analytics, no update check and no account.
+  `git fetch` of one pinned commit of this project's public GitHub repository to get the kit; nothing from your project is sent. There is no telemetry, no analytics, no update check and no account.
 - **Everything stays in your repository.** The ledger, the dashboard, the security reports and
   your project configuration are plain files under `.pipeline/` in the repository you installed
   the kit into. You own them and can delete them at any time.

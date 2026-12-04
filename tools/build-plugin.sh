@@ -5,7 +5,7 @@
 # WHY IT NO LONGER COPIES THE KIT. The directory accepts only Markdown, text, JSON, YAML and
 # a few image types from an unverified publisher, and the kit is mostly bash scripts. So the
 # plugin ships no kit at all: plugin/.claude-plugin/ and plugin/skills/ are written by hand,
-# and the install and update skills fetch the kit from a tagged release of the public repository.
+# and the install and update skills fetch the kit at one pinned commit of the public repository.
 # The only thing this script still does is copy LICENSE and NOTICE to the plugin root, where the
 # directory expects them, and remove a plugin/kit/ left by an older build.
 #
@@ -35,4 +35,4 @@ elif [ -e "$PLUGIN/kit" ]; then
 fi
 
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$PLUGIN/"
-echo "prepared $PLUGIN (no kit is shipped: the install skill fetches it from a tagged release)"
+echo "prepared $PLUGIN (no kit is shipped: the install skill fetches it at a pinned commit)"

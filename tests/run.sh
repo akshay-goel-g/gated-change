@@ -4831,7 +4831,7 @@ test_readme_cleanup_removes_the_kits_own_dev_artifacts_too() {
 
 # The Claude Code plugin installs a COPY of plugin/. The plugin directory refuses scripts from an
 # unverified publisher, so plugin/ holds only Markdown, JSON and an icon: the kit itself is fetched by
-# the install and update skills from a tagged release. A script, a stray kit copy, or this repo's own
+# the install and update skills at one pinned commit. A script, a stray kit copy, or this repo's own
 # history inside plugin/ would get the whole plugin refused (or hand every user the project's history).
 test_plugin_folder_ships_no_scripts_and_no_kit_copy() {
   local out; out="$(mktemp -d "$TMPROOT/plugin-build.XXXXXX")"
@@ -4846,10 +4846,89 @@ test_plugin_folder_ships_no_scripts_and_no_kit_copy() {
   [ -f "$KIT/plugin/LICENSE" ] && [ -f "$KIT/plugin/NOTICE" ] && _ok     || _fail "the plugin root lacks LICENSE or NOTICE"
   grep -q '"name": "gated-change"' "$KIT/plugin/.claude-plugin/plugin.json" && _ok     || _fail "plugin.json does not name the plugin gated-change"
   grep -q '"source": "./plugin"' "$KIT/.claude-plugin/marketplace.json" && _ok     || _fail "marketplace.json does not point at ./plugin"
-  # The skills' pinned tag must be the plugin's version, or an install fetches a different kit.
+  # The skills fetch the kit at ONE full commit hash, the same in both, never a movable tag or a
+  # caller-supplied ref (1.0.4). A plugin-only release keeps the pin on the kit commit it reviewed, so
+  # the plugin's version no longer has to equal the kit's tag.
   local pv; pv="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$KIT/plugin/.claude-plugin/plugin.json" | head -1)"
-  grep -q "GATED_CHANGE_REF:-v$pv}" "$KIT/plugin/skills/install/SKILL.md" && grep -q "GATED_CHANGE_REF:-v$pv}" "$KIT/plugin/skills/update/SKILL.md" \
-    && _ok || _fail "the install/update skills do not pin the tag v$pv named by plugin.json"
+  # Per skill. The code that downloads and runs the kit is the one place a plugin edit could add remote code, and
+  # plugin/skills/ has no surfaces.conf row (R-047), so this test is its only guard. So: EVERY fenced block of each
+  # skill (a ``` or ~~~ fence, any indent, any info string, fence lines included) is pulled out and compared whole
+  # with the golden copy below. The only thing allowed to differ is the PIN line, `PIN=<40 lowercase hex>  # release
+  # vX.Y.Z, full commit hash`. A second download, a wrapper, an override, a `git pull`, another fence style or an extra
+  # echo all show up as a diff. Prose outside the fences, which the agent also reads, cannot be checked by a test (R-047).
+  # Changing a command on purpose means changing the golden copy here, which is a T3 edit and goes through the gates.
+  local skill sf pin_i="" pin_u="" n gd got pin ver hx lab rd d
+  gd="$(mktemp -d "$TMPROOT/plugin-golden.XXXXXX")"
+  cat > "$gd/install" <<'GOLDEN_INSTALL'
+```bash
+git rev-parse --show-toplevel
+test -e .pipeline && echo "EXISTS" || echo "absent"
+```
+```bash
+KIT_SRC="$(mktemp -d)"
+PIN=@PIN@  # release v@VER@, full commit hash
+git init --quiet "$KIT_SRC/kit" && git -C "$KIT_SRC/kit" fetch --quiet --depth 1 https://github.com/akshay-goel-g/gated-change "$PIN" && git -C "$KIT_SRC/kit" -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD && [ "$(git -C "$KIT_SRC/kit" rev-parse HEAD)" = "$PIN" ] || { rm -rf "$KIT_SRC"; echo "could not download the pinned kit" >&2; false; }
+mkdir .pipeline
+for d in core tools templates examples; do cp -R "$KIT_SRC/kit/$d" ".pipeline/$d"; done
+for f in README.md VERSION LICENSE NOTICE CHANGELOG.md; do cp "$KIT_SRC/kit/$f" ".pipeline/$f"; done
+rm -rf "$KIT_SRC"
+find .pipeline -type f \( -name '*.sh' -o -name 'pre-push' -o -name '*.lock' -o -name 'models.conf' -o -path '*/templates/agents/*.md' \) | while read -r f; do tr -d '\r' < "$f" > "$f.lf" && cat "$f.lf" > "$f" && rm -f "$f.lf"; done
+mkdir -p .pipeline/project && cp -R .pipeline/templates/project/. .pipeline/project/
+touch .pipeline/ledger.jsonl
+```
+```bash
+bash .pipeline/tools/status.sh
+```
+GOLDEN_INSTALL
+  cat > "$gd/update" <<'GOLDEN_UPDATE'
+```bash
+KIT_SRC="$(mktemp -d)"
+PIN=@PIN@  # release v@VER@, full commit hash
+git init --quiet "$KIT_SRC/kit" && git -C "$KIT_SRC/kit" fetch --quiet --depth 1 https://github.com/akshay-goel-g/gated-change "$PIN" && git -C "$KIT_SRC/kit" -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD && [ "$(git -C "$KIT_SRC/kit" rev-parse HEAD)" = "$PIN" ] || { rm -rf "$KIT_SRC"; echo "could not download the pinned kit" >&2; false; }
+bash .pipeline/tools/update-kit.sh "$KIT_SRC/kit" --dry-run
+```
+```bash
+bash .pipeline/tools/update-kit.sh "$KIT_SRC/kit"
+```
+```bash
+find .pipeline -type f \( -name '*.sh' -o -name 'pre-push' -o -name '*.lock' -o -name 'models.conf' -o -path '*/templates/agents/*.md' \) | while read -r f; do tr -d '\r' < "$f" > "$f.lf" && cat "$f.lf" > "$f" && rm -f "$f.lf"; done
+```
+GOLDEN_UPDATE
+  for skill in install update; do
+    sf="$KIT/plugin/skills/$skill/SKILL.md"
+    got="$gd/got-$skill"
+    tr -d '\r' < "$sf" | awk '/^[[:space:]]*(```|~~~)/{print; f=!f; next} f' > "$got"
+    n="$(grep -c '^PIN=' "$got")"
+    pin="$(sed -n 's/^PIN=\([0-9a-f]\{40\}\)  # release v\([0-9][0-9.]*\), full commit hash$/\1/p' "$got")"
+    ver="$(sed -n 's/^PIN=\([0-9a-f]\{40\}\)  # release v\([0-9][0-9.]*\), full commit hash$/\2/p' "$got")"
+    if [ "$n" != 1 ] || [ -z "$pin" ]; then
+      _fail "$sf: its fenced blocks must hold exactly one line 'PIN=<40 lowercase hex>  # release vX.Y.Z, full commit hash' (found $n line(s) starting PIN=, valid: '$pin')"
+      pin=""
+    fi
+    sed 's/^PIN=[0-9a-f]\{40\}  # release v[0-9][0-9.]*, full commit hash$/PIN=@PIN@  # release v@VER@, full commit hash/' "$got" > "$got.n"
+    d="$(diff "$gd/$skill" "$got.n" | head -14)"
+    [ -z "$d" ] && _ok || _fail "$sf: its fenced blocks differ from the golden copy in tests/run.sh (< golden, > the skill). If the change is meant, change the golden copy too: $d"
+    # The hash the user is asked to approve, and every label for it, must be the one fetched.
+    hx="$(tr -d '\r' < "$sf" | grep -o '[0-9a-f]\{40\}' | sort -u)"
+    [ -z "$pin" ] || [ "$hx" = "$pin" ] && _ok || _fail "$sf names a commit hash other than its PIN (the hash the user approves must be the one fetched): $(printf '%s ' $hx)"
+    lab="$(tr -d '\r' < "$sf" | grep -o 'release v[0-9][0-9.]*' | sort -u)"
+    [ -z "$pin" ] || [ "$lab" = "release v$ver" ] && _ok || _fail "$sf labels the release differently in two places (PIN comment says v$ver): $(printf '%s ' $lab)"
+    if [ -n "$pin" ] && rd="$(git -C "$KIT" rev-parse -q --verify "v$ver^{commit}" 2>/dev/null)"; then
+      [ "$rd" = "$pin" ] && _ok || _fail "$sf: tag v$ver is commit $rd here, not the PIN $pin"
+    fi
+    [ "$skill" = install ] && pin_i="$pin" || pin_u="$pin"
+  done
+  # The short hash in the plugin README must be the front of the pin.
+  rd="$(tr -d '\r' < "$KIT/plugin/README.md" | sed -n 's/.*pinned commit `\([0-9a-f]\{7,40\}\)`.*/\1/p' | head -1)"
+  [ -z "$pin_i" ] || case "$pin_i" in "$rd"?*) _ok;; *) _fail "plugin/README.md names pinned commit '$rd', which is not the front of the PIN $pin_i";; esac
+  # A typo'd hash passes the shape check and breaks only at install time: resolve it when this checkout has the commit.
+  # Skipped when a skill has no valid PIN, so one broken line gives one failure, not a cascade.
+  if [ -z "$pin_i" ] || [ -z "$pin_u" ]; then :
+  elif [ "$pin_i" != "$pin_u" ]; then _fail "the install and update skills pin different kits (install: '$pin_i', update: '$pin_u')"
+  elif git -C "$KIT" rev-parse -q --verify "$pin_i^{commit}" >/dev/null 2>&1; then _ok
+  elif [ "$(git -C "$KIT" rev-parse --is-shallow-repository 2>/dev/null)" = false ]; then
+    _fail "the PIN $pin_i is not in this full checkout: either it is mistyped (the install would fail) or the checkout lacks the release commit (try: git fetch origin public-export --tags)"
+  else _skip "the pinned commit $pin_i is not in this checkout (a shallow clone or no git), so it was not resolved"; fi
   [ "$(tr -d ' \t\r\n' < "$KIT/VERSION")" = "$pv" ] && _ok || _fail "VERSION ($(cat "$KIT/VERSION")) differs from plugin.json version ($pv)"
   # Every skill is a folder with a SKILL.md that has a name and a description.
   local f
@@ -9510,15 +9589,15 @@ x | has_match p'
 
 # R-039: the plugin's compliance skill told the model to run `ledger.sh compliance --tier <T> --round <N>` with no change
 # named, which ledger.sh refuses with a usage error (exit 2), so the skill could never give a verdict. Round 1 of the fix
-# used `--latest`, which the kit tag the plugin installs (v<plugin.json version>) does not have: G4 reproduced
+# used `--latest`, which the kit the plugin installs (the commit the install skill pins) does not have: G4 reproduced
 # `unknown option: --latest` there. So this takes the command line out of the skill file, fills in a name, tier and
-# round, and runs it against BOTH the working-tree kit and the kit at the pinned tag (skipped when the tag is not
+# round, and runs it against BOTH the working-tree kit and the kit at the pinned commit (skipped when the commit is not
 # in this checkout, e.g. a shallow CI clone), so the skill can use only what the kit it installs has.
 test_the_compliance_skill_command_is_one_ledger_sh_accepts() {
   local f="$KIT/plugin/skills/compliance/SKILL.md" cmd
   cmd="$(grep -m1 'ledger.sh compliance' "$f" | tr -d '\r' | sed 's/^[[:space:]]*//')"
   [ -n "$cmd" ] && _ok || { _fail "no 'ledger.sh compliance' command in $f"; return; }
-  # Not redundant with the pinned-tag run below: when that tag is absent (a shallow clone) the run is skipped and this is the only guard.
+  # Not redundant with the pinned-commit run below: when that commit is absent (a shallow clone) the run is skipped and this is the only guard.
   case "$cmd" in *--change*) _ok;; *) _fail "the skill's command names no change by --change (--latest is absent from the kit the plugin installs): $cmd"; return;; esac
   newrepo
   led route --change skillcheck --predicted T4 --actual T4 --action edit --evidence cite >/dev/null 2>&1
@@ -9528,20 +9607,21 @@ test_the_compliance_skill_command_is_one_ledger_sh_accepts() {
   LAST_OUT="$(led $args 2>&1)"; LAST_EXIT=$?
   [ "$LAST_EXIT" -ne 2 ] && _ok "the skill's command ran without a usage error (exit $LAST_EXIT)" || _fail "ledger.sh refused the skill's command ($args): $LAST_OUT"
   assert_contains 'skillcheck'
-  local pv tag old
-  pv="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$KIT/plugin/.claude-plugin/plugin.json" | head -1)"
-  tag="v$pv"
-  if git -C "$KIT" rev-parse -q --verify "$tag^{commit}" >/dev/null 2>&1; then
+  # The kit the plugin installs is the commit the install skill pins (1.0.4), which is not the tag of the plugin's own version.
+  local pin old
+  pin="$(tr -d '\r' < "$KIT/plugin/skills/install/SKILL.md" | sed -n 's/^PIN=\([0-9a-f]\{40\}\)\([[:space:]]\{1,\}#.*\)\{0,1\}$/\1/p')"
+  [ -n "$pin" ] && _ok || { _fail "no PIN=<40 hex> in plugin/skills/install/SKILL.md, so the installed kit is unknown"; return; }
+  if git -C "$KIT" rev-parse -q --verify "$pin^{commit}" >/dev/null 2>&1; then
     old="$(mktemp -d "$TMPROOT/pinned-kit.XXXXXX")"
-    git -C "$KIT" archive "$tag" tools core | tar -x -C "$old"
-    [ -f "$old/tools/ledger.sh" ] || { _fail "could not extract the kit at $tag (git archive | tar failed), so its ledger.sh was not tried"; return; }
+    git -C "$KIT" archive "$pin" tools core | tar -x -C "$old"
+    [ -f "$old/tools/ledger.sh" ] || { _fail "could not extract the kit at $pin (git archive | tar failed), so its ledger.sh was not tried"; return; }
     # shellcheck disable=SC2086
     LAST_OUT="$( cd "$REPO" && bash "$old/tools/ledger.sh" --ledger "$(ledger_path)" $args 2>&1 )"; LAST_EXIT=$?
-    [ "$LAST_EXIT" -ne 2 ] && _ok "the kit at the pinned tag $tag accepts the skill's command (exit $LAST_EXIT)" \
-      || _fail "the kit the plugin installs ($tag) refuses the skill's command ($args): $LAST_OUT"
+    [ "$LAST_EXIT" -ne 2 ] && _ok "the kit at the pinned commit $pin accepts the skill's command (exit $LAST_EXIT)" \
+      || _fail "the kit the plugin installs ($pin) refuses the skill's command ($args): $LAST_OUT"
     assert_contains 'skillcheck'
   else
-    _skip "tag $tag is not in this checkout, so the skill's command was not tried against the kit the plugin installs"
+    _skip "the pinned commit $pin is not in this checkout, so the skill's command was not tried against the kit the plugin installs"
   fi
 }
 

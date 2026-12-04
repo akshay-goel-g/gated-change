@@ -6,7 +6,7 @@ description: Install the gated-change kit into the current git repository as .pi
 # Install gated-change into this repository
 
 You are installing the kit into the user's **current git repository**. This plugin contains only
-skills and no kit files: the kit is downloaded from a tagged release of the public repository,
+skills and no kit files: the kit is downloaded at one pinned commit of the public repository,
 `https://github.com/akshay-goel-g/gated-change`, with `git fetch`, and copied to `.pipeline/` in the
 project, which is what step 1 of the project README describes. The download is the only network
 request, and nothing from the user's project is sent anywhere.

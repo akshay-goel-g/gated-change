@@ -1,16 +1,16 @@
 ---
 name: update
-description: Update an installed .pipeline/ kit to the version shipped in this plugin, without touching the project's own config, ledger or reports. Use after the plugin itself has been updated.
+description: Update an installed .pipeline/ kit to the kit commit this plugin pins, without touching the project's own config, ledger or reports. Use after the plugin itself has been updated.
 ---
 
 # Update the installed kit
 
-This refreshes `.pipeline/core`, `tools` and `templates` from a tagged release of the public
+This refreshes `.pipeline/core`, `tools` and `templates` at one pinned commit of the public
 repository `https://github.com/akshay-goel-g/gated-change`, downloaded with `git fetch` (needs network
 access; the plugin itself holds no kit files). It leaves `project/`, `ledger.jsonl`, `security-reports/`,
 `dashboard.html` and `.install-base` untouched.
 
-Never run the real update without the user's yes. Download the release, then preview, from the project root:
+Never run the real update without the user's yes. Download the pinned kit, then preview, from the project root:
 
 ```bash
 KIT_SRC="$(mktemp -d)"

@@ -208,7 +208,7 @@ be a git repository (the router reads `git diff`).
 
 If you use Claude Code, you can install the kit from this repository as a plugin instead of
 copying it by hand. The plugin carries five skills and no scripts; its install skill downloads the kit from this
-repository at a tagged release with `git clone` (the one network request), does the same copy
+repository at one pinned commit with `git fetch` (the one network request), does the same copy
 as step 1, and then walks you through step 3.
 
 ```bash
